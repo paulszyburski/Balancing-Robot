@@ -72,6 +72,7 @@ def main():
         next_log = 0.0
         integral = 0.0
         previous_sample = monotonic()
+        motor_command = 0
         while deadline is None or monotonic() < deadline:
             started = monotonic()
             observation = sensors.observation()
@@ -79,7 +80,9 @@ def main():
             if not all(map(isfinite, observation)):
                 raise RuntimeError("Invalid sensor reading")
             if bot and abs(degrees(pitch)) > args.tilt_limit:
-                print("Tilt limit reached.")
+                print(f"Tilt limit reached at {degrees(pitch):+.1f} deg | "
+                      f"Gyro {pitch_rate:+.2f} rad/s | Left wheel {wheel_speed:+.2f} rad/s | "
+                      f"Last motor command {motor_command:+d}", flush=True)
                 break
 
             if args.pid:
@@ -109,8 +112,9 @@ def main():
                         motor_command = (pwm if command > 0 else -pwm) * args.motor_sign
                 bot.doMove(motor_command, motor_command)
             if started >= next_log:
+                motor_log = f" | Motor command {motor_command:+d}" if bot else ""
                 print(f"Pitch {degrees(pitch):+.1f} deg | Gyro {pitch_rate:+.2f} rad/s | "
-                      f"Left wheel {wheel_speed:+.2f} rad/s | Action {command:+.2f}", flush=True)
+                      f"Left wheel {wheel_speed:+.2f} rad/s | Action {command:+.2f}{motor_log}", flush=True)
                 next_log = started + 0.25
             sleep(max(0, 1 / 60 - (monotonic() - started)))
     except KeyboardInterrupt:
