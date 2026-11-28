@@ -7,13 +7,17 @@ from time import monotonic, sleep
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Test the balancing policy on the Pi.")
+    parser = argparse.ArgumentParser(description="Test the balancing controller on the Pi.")
     parser.add_argument("counts_per_revolution", type=int)
     parser.add_argument("--encoder-sign", type=int, choices=(-1, 1), default=1)
     parser.add_argument("--port", help="mCore serial port. Omit to log predictions only.")
     parser.add_argument("--max-command", type=int, choices=range(1, 256), metavar="1-255")
     parser.add_argument("--motor-sign", type=int, choices=(-1, 1), default=1)
     parser.add_argument("--tilt-limit", type=float, default=35, help="Powered tilt cutoff in degrees (default: 35).")
+    parser.add_argument("--pid", action="store_true", help="Use pitch PID instead of the trained model.")
+    parser.add_argument("--kp", type=float, default=3.0, help="PID proportional gain per radian.")
+    parser.add_argument("--ki", type=float, default=0.2, help="PID integral gain per radian-second.")
+    parser.add_argument("--kd", type=float, default=0.35, help="PID derivative gain per radian/second.")
     args = parser.parse_args()
     if args.counts_per_revolution <= 0:
         parser.error("counts_per_revolution must be positive")
@@ -22,14 +26,18 @@ def main():
     if not 0 < args.tilt_limit <= 60:
         parser.error("--tilt-limit must be greater than 0 and at most 60 degrees")
 
-    from stable_baselines3 import PPO
+    if any(not isfinite(gain) or gain < 0 for gain in (args.kp, args.ki, args.kd)):
+        parser.error("PID gains must be finite and nonnegative")
 
     from .components import RobotSensors
 
-    checkpoint = Path(__file__).resolve().parents[2] / "balancing_bot.zip"
-    model = PPO.load(checkpoint, device="cpu")
-    if model.observation_space.shape != (3,):
-        parser.error("the checkpoint must take pitch, pitch rate, and left wheel speed")
+    if not args.pid:
+        from stable_baselines3 import PPO
+
+        checkpoint = Path(__file__).resolve().parents[2] / "balancing_bot.zip"
+        model = PPO.load(checkpoint, device="cpu")
+        if model.observation_space.shape != (3,):
+            parser.error("the checkpoint must take pitch, pitch rate, and left wheel speed")
 
     print("Keep the robot still while the gyro calibrates.", flush=True)
     sensors = RobotSensors(args.counts_per_revolution, encoder_sign=args.encoder_sign)
@@ -51,6 +59,8 @@ def main():
 
         deadline = None if bot else monotonic() + 15
         next_log = 0.0
+        integral = 0.0
+        previous_sample = monotonic()
         while deadline is None or monotonic() < deadline:
             started = monotonic()
             observation = sensors.observation()
@@ -61,8 +71,18 @@ def main():
                 print("Tilt limit reached.")
                 break
 
-            action, _ = model.predict(observation, deterministic=True)
-            command = float(action[0])
+            if args.pid:
+                dt = min(started - previous_sample, 0.05)
+                previous_sample = started
+                feedback = args.kp * pitch + args.kd * pitch_rate
+                candidate = integral + args.ki * pitch * dt
+                # Allow the integral to unwind when the actuator is saturated.
+                if abs(feedback + candidate) <= 1 or pitch * (feedback + candidate) < 0:
+                    integral = max(-1.0, min(1.0, candidate))
+                command = max(-1.0, min(1.0, feedback + integral))
+            else:
+                action, _ = model.predict(observation, deterministic=True)
+                command = float(action[0])
             if not isfinite(command) or abs(command) > 1:
                 raise RuntimeError("Invalid model action")
             if bot:
