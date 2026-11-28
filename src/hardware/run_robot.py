@@ -1,7 +1,7 @@
 import argparse
 import signal
 import sys
-from math import degrees, isfinite
+from math import degrees, isfinite, radians
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -18,6 +18,8 @@ def main():
     parser.add_argument("--kp", type=float, default=3.0, help="PID proportional gain per radian.")
     parser.add_argument("--ki", type=float, default=0.2, help="PID integral gain per radian-second.")
     parser.add_argument("--kd", type=float, default=0.35, help="PID derivative gain per radian/second.")
+    parser.add_argument("--target-pitch", type=float, default=0.0, metavar="DEGREES",
+                        help="PID balance angle in degrees (default: 0).")
     args = parser.parse_args()
     if args.counts_per_revolution <= 0:
         parser.error("counts_per_revolution must be positive")
@@ -28,6 +30,9 @@ def main():
 
     if any(not isfinite(gain) or gain < 0 for gain in (args.kp, args.ki, args.kd)):
         parser.error("PID gains must be finite and nonnegative")
+    if not -args.tilt_limit < args.target_pitch < args.tilt_limit:
+        parser.error("target pitch must be inside the tilt limit")
+    target_pitch = radians(args.target_pitch)
 
     from .components import RobotSensors
 
@@ -74,10 +79,11 @@ def main():
             if args.pid:
                 dt = min(started - previous_sample, 0.05)
                 previous_sample = started
-                feedback = args.kp * pitch + args.kd * pitch_rate
-                candidate = integral + args.ki * pitch * dt
+                pitch_error = pitch - target_pitch
+                feedback = args.kp * pitch_error + args.kd * pitch_rate
+                candidate = integral + args.ki * pitch_error * dt
                 # Allow the integral to unwind when the actuator is saturated.
-                if abs(feedback + candidate) <= 1 or pitch * (feedback + candidate) < 0:
+                if abs(feedback + candidate) <= 1 or pitch_error * (feedback + candidate) < 0:
                     integral = max(-1.0, min(1.0, candidate))
                 command = max(-1.0, min(1.0, feedback + integral))
             else:
