@@ -22,6 +22,8 @@ def main():
                         help="PID balance angle in degrees (default: 0).")
     parser.add_argument("--min-command", type=int, default=0, metavar="PWM",
                         help="PID motor command floor outside a small neutral zone (default: 0).")
+    parser.add_argument("--speed-gain", type=float, default=0.0, metavar="GAIN",
+                        help="PID target tilt in degrees per rad/s of wheel speed (default: 0).")
     args = parser.parse_args()
     if args.counts_per_revolution <= 0:
         parser.error("counts_per_revolution must be positive")
@@ -30,8 +32,10 @@ def main():
     if not 0 < args.tilt_limit <= 60:
         parser.error("--tilt-limit must be greater than 0 and at most 60 degrees")
 
-    if any(not isfinite(gain) or gain < 0 for gain in (args.kp, args.ki, args.kd)):
+    if any(not isfinite(gain) or gain < 0 for gain in (args.kp, args.ki, args.kd, args.speed_gain)):
         parser.error("PID gains must be finite and nonnegative")
+    if args.speed_gain and not args.pid:
+        parser.error("--speed-gain requires --pid")
     if not -args.tilt_limit < args.target_pitch < args.tilt_limit:
         parser.error("target pitch must be inside the tilt limit")
     if args.min_command and (
@@ -39,6 +43,7 @@ def main():
     ):
         parser.error("a nonzero minimum command requires powered PID and must be below --max-command")
     target_pitch = radians(args.target_pitch)
+    max_speed_tilt = radians(min(3.0, (args.tilt_limit - abs(args.target_pitch)) / 2))
 
     from .components import RobotSensors
 
@@ -73,6 +78,7 @@ def main():
         integral = 0.0
         previous_sample = monotonic()
         motor_command = 0
+        filtered_speed = 0.0
         while deadline is None or monotonic() < deadline:
             started = monotonic()
             observation = sensors.observation()
@@ -88,7 +94,11 @@ def main():
             if args.pid:
                 dt = min(started - previous_sample, 0.05)
                 previous_sample = started
-                pitch_error = pitch - target_pitch
+                filtered_speed += dt / (0.2 + dt) * (wheel_speed - filtered_speed)
+                speed_tilt = radians(args.speed_gain) * filtered_speed
+                speed_tilt = max(-max_speed_tilt, min(max_speed_tilt, speed_tilt))
+                active_target = target_pitch - speed_tilt
+                pitch_error = pitch - active_target
                 feedback = args.kp * pitch_error + args.kd * pitch_rate
                 candidate = integral + args.ki * pitch_error * dt
                 # Allow the integral to unwind when the actuator is saturated.
@@ -113,8 +123,10 @@ def main():
                 bot.doMove(motor_command, motor_command)
             if started >= next_log:
                 motor_log = f" | Motor command {motor_command:+d}" if bot else ""
+                target_log = f" | Target pitch {degrees(active_target):+.1f} deg" if args.speed_gain else ""
                 print(f"Pitch {degrees(pitch):+.1f} deg | Gyro {pitch_rate:+.2f} rad/s | "
-                      f"Left wheel {wheel_speed:+.2f} rad/s | Action {command:+.2f}{motor_log}", flush=True)
+                      f"Left wheel {wheel_speed:+.2f} rad/s | Action {command:+.2f}"
+                      f"{motor_log}{target_log}", flush=True)
                 next_log = started + 0.25
             sleep(max(0, 1 / 60 - (monotonic() - started)))
     except KeyboardInterrupt:
