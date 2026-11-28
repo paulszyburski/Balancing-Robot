@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--kd", type=float, default=0.35, help="PID derivative gain per radian/second.")
     parser.add_argument("--target-pitch", type=float, default=0.0, metavar="DEGREES",
                         help="PID balance angle in degrees (default: 0).")
+    parser.add_argument("--min-command", type=int, default=0, metavar="PWM",
+                        help="PID motor command floor outside a small neutral zone (default: 0).")
     args = parser.parse_args()
     if args.counts_per_revolution <= 0:
         parser.error("counts_per_revolution must be positive")
@@ -32,6 +34,10 @@ def main():
         parser.error("PID gains must be finite and nonnegative")
     if not -args.tilt_limit < args.target_pitch < args.tilt_limit:
         parser.error("target pitch must be inside the tilt limit")
+    if args.min_command and (
+        not args.pid or args.max_command is None or not 0 < args.min_command < args.max_command
+    ):
+        parser.error("a nonzero minimum command requires powered PID and must be below --max-command")
     target_pitch = radians(args.target_pitch)
 
     from .components import RobotSensors
@@ -93,6 +99,14 @@ def main():
                 raise RuntimeError("Invalid model action")
             if bot:
                 motor_command = round(command * args.max_command) * args.motor_sign
+                if args.min_command:
+                    neutral = 0.05
+                    magnitude = abs(command)
+                    motor_command = 0
+                    if magnitude > neutral:
+                        fraction = (magnitude - neutral) / (1 - neutral)
+                        pwm = round(args.min_command + fraction * (args.max_command - args.min_command))
+                        motor_command = (pwm if command > 0 else -pwm) * args.motor_sign
                 bot.doMove(motor_command, motor_command)
             if started >= next_log:
                 print(f"Pitch {degrees(pitch):+.1f} deg | Gyro {pitch_rate:+.2f} rad/s | "
