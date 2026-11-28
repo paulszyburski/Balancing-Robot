@@ -1,0 +1,6 @@
+numpy
+stable-baselines3
+gpiozero
+lgpio
+smbus
+pyserial
