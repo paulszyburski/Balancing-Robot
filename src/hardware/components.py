@@ -60,6 +60,10 @@ class RobotSensors:
         self.last_time = now
         return np.array([self.pitch, pitch_rate, wheel_speed], dtype=np.float32)
 
+    @property
+    def wheel_position(self):
+        return self.last_count * self.radians_per_count
+
     def close(self):
         try:
             self.encoder.close()

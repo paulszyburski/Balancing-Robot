@@ -32,6 +32,8 @@ def main():
                         help="PID motor command floor outside a small neutral zone (default: 0).")
     parser.add_argument("--speed-gain", type=float, default=0.0, metavar="GAIN",
                         help="PID target tilt in degrees per rad/s of wheel speed (default: 0).")
+    parser.add_argument("--position-gain", type=float, default=0.0, metavar="GAIN",
+                        help="PID target tilt in degrees per radian away from the starting wheel position.")
     parser.add_argument("--trace", type=Path, metavar="CSV",
                         help="Save the last 600 control samples after the motors stop.")
     args = parser.parse_args()
@@ -43,12 +45,14 @@ def main():
         parser.error("--tilt-limit must be greater than 0 and at most 60 degrees")
 
     if any(not isfinite(gain) or gain < 0
-           for gain in (args.kp, args.ki, args.kd, args.speed_gain, args.lean_boost)):
+           for gain in (args.kp, args.ki, args.kd, args.speed_gain, args.lean_boost, args.position_gain)):
         parser.error("PID gains must be finite and nonnegative")
     if args.lean_boost and not args.pid:
         parser.error("--lean-boost requires --pid")
     if args.speed_gain and not args.pid:
         parser.error("--speed-gain requires --pid")
+    if args.position_gain and not args.pid:
+        parser.error("--position-gain requires --pid")
     if not 0 <= args.gyro_filter_ms <= 100:
         parser.error("--gyro-filter-ms must be between 0 and 100")
     if args.gyro_filter_ms and not args.pid:
@@ -64,7 +68,7 @@ def main():
     target_pitch = radians(args.target_pitch)
     boost_threshold = radians(3)
     gyro_filter_time = args.gyro_filter_ms / 1000
-    max_speed_tilt = radians(min(3.0, (args.tilt_limit - abs(args.target_pitch)) / 2))
+    max_target_shift = radians(min(3.0, (args.tilt_limit - abs(args.target_pitch)) / 2))
 
     from .components import RobotSensors
 
@@ -103,6 +107,7 @@ def main():
         trace_start = previous_sample
         motor_command = 0
         filtered_speed = 0.0
+        start_position = None
         derivative_rate = None
         while deadline is None or monotonic() < deadline:
             started = monotonic()
@@ -123,9 +128,14 @@ def main():
                 dt = min(started - previous_sample, 0.05)
                 previous_sample = started
                 filtered_speed += dt / (0.2 + dt) * (wheel_speed - filtered_speed)
-                speed_tilt = radians(args.speed_gain) * filtered_speed
-                speed_tilt = max(-max_speed_tilt, min(max_speed_tilt, speed_tilt))
-                active_target = target_pitch - speed_tilt
+                target_shift = radians(args.speed_gain) * filtered_speed
+                if args.position_gain:
+                    position = sensors.wheel_position
+                    if start_position is None:
+                        start_position = position
+                    target_shift += radians(args.position_gain) * (position - start_position)
+                target_shift = max(-max_target_shift, min(max_target_shift, target_shift))
+                active_target = target_pitch - target_shift
                 pitch_error = pitch - active_target
                 if not gyro_filter_time or derivative_rate is None:
                     derivative_rate = pitch_rate
@@ -160,7 +170,8 @@ def main():
                               command, motor_command if bot else None, "sample"))
             if started >= next_log:
                 motor_log = f" | Motor command {motor_command:+d}" if bot else ""
-                target_log = f" | Target pitch {degrees(active_target):+.1f} deg" if args.speed_gain else ""
+                target_log = (f" | Target pitch {degrees(active_target):+.1f} deg"
+                              if args.speed_gain or args.position_gain else "")
                 print(f"Pitch {degrees(pitch):+.1f} deg | Gyro {pitch_rate:+.2f} rad/s | "
                       f"Left wheel {wheel_speed:+.2f} rad/s | Action {command:+.2f}"
                       f"{motor_log}{target_log}", flush=True)
