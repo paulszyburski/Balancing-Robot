@@ -18,6 +18,8 @@ def main():
     parser.add_argument("--kp", type=float, default=3.0, help="PID proportional gain per radian.")
     parser.add_argument("--ki", type=float, default=0.2, help="PID integral gain per radian-second.")
     parser.add_argument("--kd", type=float, default=0.35, help="PID derivative gain per radian/second.")
+    parser.add_argument("--gyro-filter-ms", type=float, default=0.0, metavar="MS",
+                        help="Low-pass time constant for the PID derivative term (default: 0).")
     parser.add_argument("--target-pitch", type=float, default=0.0, metavar="DEGREES",
                         help="PID balance angle in degrees (default: 0).")
     parser.add_argument("--min-command", type=int, default=0, metavar="PWM",
@@ -36,6 +38,10 @@ def main():
         parser.error("PID gains must be finite and nonnegative")
     if args.speed_gain and not args.pid:
         parser.error("--speed-gain requires --pid")
+    if not 0 <= args.gyro_filter_ms <= 100:
+        parser.error("--gyro-filter-ms must be between 0 and 100")
+    if args.gyro_filter_ms and not args.pid:
+        parser.error("--gyro-filter-ms requires --pid")
     if not -args.tilt_limit < args.target_pitch < args.tilt_limit:
         parser.error("target pitch must be inside the tilt limit")
     if args.min_command and (
@@ -43,6 +49,7 @@ def main():
     ):
         parser.error("a nonzero minimum command requires powered PID and must be below --max-command")
     target_pitch = radians(args.target_pitch)
+    gyro_filter_time = args.gyro_filter_ms / 1000
     max_speed_tilt = radians(min(3.0, (args.tilt_limit - abs(args.target_pitch)) / 2))
 
     from .components import RobotSensors
@@ -79,6 +86,7 @@ def main():
         previous_sample = monotonic()
         motor_command = 0
         filtered_speed = 0.0
+        derivative_rate = None
         while deadline is None or monotonic() < deadline:
             started = monotonic()
             observation = sensors.observation()
@@ -99,7 +107,11 @@ def main():
                 speed_tilt = max(-max_speed_tilt, min(max_speed_tilt, speed_tilt))
                 active_target = target_pitch - speed_tilt
                 pitch_error = pitch - active_target
-                feedback = args.kp * pitch_error + args.kd * pitch_rate
+                if not gyro_filter_time or derivative_rate is None:
+                    derivative_rate = pitch_rate
+                else:
+                    derivative_rate += dt / (gyro_filter_time + dt) * (pitch_rate - derivative_rate)
+                feedback = args.kp * pitch_error + args.kd * derivative_rate
                 candidate = integral + args.ki * pitch_error * dt
                 # Allow the integral to unwind when the actuator is saturated.
                 if abs(feedback + candidate) <= 1 or pitch_error * (feedback + candidate) < 0:
