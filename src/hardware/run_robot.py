@@ -24,6 +24,8 @@ def main():
     parser.add_argument("--kd", type=float, default=0.35, help="PID derivative gain per radian/second.")
     parser.add_argument("--gyro-filter-ms", type=float, default=0.0, metavar="MS",
                         help="Low-pass time constant for the PID derivative term (default: 0).")
+    parser.add_argument("--pitch-filter-time", type=float, default=0.5, metavar="SECONDS",
+                        help="Pitch fusion time constant. Higher values trust the gyro longer (default: 0.5).")
     parser.add_argument("--target-pitch", type=float, default=0.0, metavar="DEGREES",
                         help="PID balance angle in degrees (default: 0).")
     parser.add_argument("--min-command", type=int, default=0, metavar="PWM",
@@ -51,6 +53,8 @@ def main():
         parser.error("--gyro-filter-ms must be between 0 and 100")
     if args.gyro_filter_ms and not args.pid:
         parser.error("--gyro-filter-ms requires --pid")
+    if not 0.1 <= args.pitch_filter_time <= 2.0:
+        parser.error("--pitch-filter-time must be between 0.1 and 2 seconds")
     if not -args.tilt_limit < args.target_pitch < args.tilt_limit:
         parser.error("target pitch must be inside the tilt limit")
     if args.min_command and (
@@ -73,7 +77,8 @@ def main():
             parser.error("the checkpoint must take pitch, pitch rate, and left wheel speed")
 
     print("Keep the robot still while the gyro calibrates.", flush=True)
-    sensors = RobotSensors(args.counts_per_revolution, encoder_sign=args.encoder_sign)
+    sensors = RobotSensors(args.counts_per_revolution, encoder_sign=args.encoder_sign,
+                           pitch_filter_time=args.pitch_filter_time)
     bot = None
     trace = deque(maxlen=600) if args.trace else None
     try:

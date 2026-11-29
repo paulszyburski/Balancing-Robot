@@ -8,12 +8,13 @@ from smbus import SMBus
 
 class RobotSensors:
 
-    def __init__(self, counts_per_revolution, *, encoder_sign=1):
+    def __init__(self, counts_per_revolution, *, encoder_sign=1, pitch_filter_time=0.5):
         if counts_per_revolution <= 0:
             raise ValueError("counts_per_revolution must be positive")
         if encoder_sign not in (-1, 1):
             raise ValueError("encoder_sign must be 1 or -1")
         self.radians_per_count = encoder_sign * tau / counts_per_revolution
+        self.pitch_filter_time = pitch_filter_time
         self.bus = SMBus(1)
 
         try:
@@ -50,7 +51,7 @@ class RobotSensors:
         dt = now - self.last_time
         pitch_rate = gyro_rate - self.gyro_bias
 
-        gyro_weight = 0.5 / (0.5 + dt)
+        gyro_weight = self.pitch_filter_time / (self.pitch_filter_time + dt)
         self.pitch = gyro_weight * (self.pitch + pitch_rate * dt)
         self.pitch += (1 - gyro_weight) * accel_pitch
         wheel_speed = (count - self.last_count) * self.radians_per_count / dt
