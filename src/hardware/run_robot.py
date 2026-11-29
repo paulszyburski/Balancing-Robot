@@ -1,6 +1,8 @@
 import argparse
+import csv
 import signal
 import sys
+from collections import deque
 from math import degrees, isfinite, radians
 from pathlib import Path
 from time import monotonic, sleep
@@ -26,6 +28,8 @@ def main():
                         help="PID motor command floor outside a small neutral zone (default: 0).")
     parser.add_argument("--speed-gain", type=float, default=0.0, metavar="GAIN",
                         help="PID target tilt in degrees per rad/s of wheel speed (default: 0).")
+    parser.add_argument("--trace", type=Path, metavar="CSV",
+                        help="Save the last 600 control samples after the motors stop.")
     args = parser.parse_args()
     if args.counts_per_revolution <= 0:
         parser.error("counts_per_revolution must be positive")
@@ -65,6 +69,7 @@ def main():
     print("Keep the robot still while the gyro calibrates.", flush=True)
     sensors = RobotSensors(args.counts_per_revolution, encoder_sign=args.encoder_sign)
     bot = None
+    trace = deque(maxlen=600) if args.trace else None
     try:
         if args.port:
             from .lib.mbot import mBot
@@ -84,6 +89,7 @@ def main():
         next_log = 0.0
         integral = 0.0
         previous_sample = monotonic()
+        trace_start = previous_sample
         motor_command = 0
         filtered_speed = 0.0
         derivative_rate = None
@@ -94,6 +100,9 @@ def main():
             if not all(map(isfinite, observation)):
                 raise RuntimeError("Invalid sensor reading")
             if bot and abs(degrees(pitch)) > args.tilt_limit:
+                if trace is not None:
+                    trace.append((started - trace_start, degrees(pitch), pitch_rate, wheel_speed,
+                                  None, None, None, "tilt_cutoff"))
                 print(f"Tilt limit reached at {degrees(pitch):+.1f} deg | "
                       f"Gyro {pitch_rate:+.2f} rad/s | Left wheel {wheel_speed:+.2f} rad/s | "
                       f"Last motor command {motor_command:+d}", flush=True)
@@ -133,6 +142,10 @@ def main():
                         pwm = round(args.min_command + fraction * (args.max_command - args.min_command))
                         motor_command = (pwm if command > 0 else -pwm) * args.motor_sign
                 bot.doMove(motor_command, motor_command)
+            if trace is not None:
+                trace.append((started - trace_start, degrees(pitch), pitch_rate, wheel_speed,
+                              degrees(active_target) if args.pid else None,
+                              command, motor_command if bot else None, "sample"))
             if started >= next_log:
                 motor_log = f" | Motor command {motor_command:+d}" if bot else ""
                 target_log = f" | Target pitch {degrees(active_target):+.1f} deg" if args.speed_gain else ""
@@ -153,6 +166,12 @@ def main():
                     bot.close()
         finally:
             sensors.close()
+            if trace is not None:
+                with args.trace.open("w", newline="", encoding="utf-8") as trace_file:
+                    writer = csv.writer(trace_file)
+                    writer.writerow(("time_s", "pitch_deg", "gyro_rad_s", "wheel_rad_s", "target_deg",
+                                     "action", "motor_command", "event"))
+                    writer.writerows(trace)
 
 
 if __name__ == "__main__":
