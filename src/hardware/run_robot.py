@@ -36,6 +36,8 @@ def main():
                         help="Wheel-speed smoothing time constant for PID (default: 0.2).")
     parser.add_argument("--position-gain", type=float, default=0.0, metavar="GAIN",
                         help="PID target tilt in degrees per radian away from the starting wheel position.")
+    parser.add_argument("--max-target-shift", type=float, default=3.0, metavar="DEGREES",
+                        help="Maximum combined speed and position correction to the PID pitch target.")
     parser.add_argument("--trace", type=Path, metavar="CSV",
                         help="Save the last 600 control samples after the motors stop.")
     args = parser.parse_args()
@@ -57,6 +59,8 @@ def main():
         parser.error("--speed-filter-time must be between 0.05 and 1 second")
     if args.position_gain and not args.pid:
         parser.error("--position-gain requires --pid")
+    if not 0 <= args.max_target_shift <= 3:
+        parser.error("--max-target-shift must be between 0 and 3 degrees")
     if not 0 <= args.gyro_filter_ms <= 100:
         parser.error("--gyro-filter-ms must be between 0 and 100")
     if args.gyro_filter_ms and not args.pid:
@@ -72,7 +76,7 @@ def main():
     target_pitch = radians(args.target_pitch)
     boost_threshold = radians(3)
     gyro_filter_time = args.gyro_filter_ms / 1000
-    max_target_shift = radians(min(3.0, (args.tilt_limit - abs(args.target_pitch)) / 2))
+    max_target_shift = radians(min(args.max_target_shift, (args.tilt_limit - abs(args.target_pitch)) / 2))
 
     from .components import RobotSensors
 
