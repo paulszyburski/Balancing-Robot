@@ -32,6 +32,8 @@ def main():
                         help="PID motor command floor outside a small neutral zone (default: 0).")
     parser.add_argument("--speed-gain", type=float, default=0.0, metavar="GAIN",
                         help="PID target tilt in degrees per rad/s of wheel speed (default: 0).")
+    parser.add_argument("--speed-filter-time", type=float, default=0.2, metavar="SECONDS",
+                        help="Wheel-speed smoothing time constant for PID (default: 0.2).")
     parser.add_argument("--position-gain", type=float, default=0.0, metavar="GAIN",
                         help="PID target tilt in degrees per radian away from the starting wheel position.")
     parser.add_argument("--trace", type=Path, metavar="CSV",
@@ -51,6 +53,8 @@ def main():
         parser.error("--lean-boost requires --pid")
     if args.speed_gain and not args.pid:
         parser.error("--speed-gain requires --pid")
+    if not 0.05 <= args.speed_filter_time <= 1.0:
+        parser.error("--speed-filter-time must be between 0.05 and 1 second")
     if args.position_gain and not args.pid:
         parser.error("--position-gain requires --pid")
     if not 0 <= args.gyro_filter_ms <= 100:
@@ -127,7 +131,7 @@ def main():
             if args.pid:
                 dt = min(started - previous_sample, 0.05)
                 previous_sample = started
-                filtered_speed += dt / (0.2 + dt) * (wheel_speed - filtered_speed)
+                filtered_speed += dt / (args.speed_filter_time + dt) * (wheel_speed - filtered_speed)
                 target_shift = radians(args.speed_gain) * filtered_speed
                 if args.position_gain:
                     position = sensors.wheel_position
