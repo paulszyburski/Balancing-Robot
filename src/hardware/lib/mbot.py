@@ -217,10 +217,6 @@ class mBot:
     def close(self):
         self.exiting = True
 
-        reader = self._read_thread
-        if reader is not None and reader is not threading.current_thread() and reader.ident is not None:
-            reader.join(timeout=0.5)
-
         if self.device is not None:
             try:
                 self.device.close()
@@ -241,8 +237,6 @@ class mBot:
                 n = self.device.inWaiting()
 
                 for _ in range(n):
-                    if self.exiting:
-                        break
                     raw = self.device.read()
 
                     if raw is None:
