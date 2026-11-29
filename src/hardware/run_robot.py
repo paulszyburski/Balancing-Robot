@@ -3,7 +3,7 @@ import csv
 import signal
 import sys
 from collections import deque
-from math import degrees, isfinite, radians
+from math import copysign, degrees, isfinite, radians
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -18,6 +18,8 @@ def main():
     parser.add_argument("--tilt-limit", type=float, default=35, help="Powered tilt cutoff in degrees (default: 35).")
     parser.add_argument("--pid", action="store_true", help="Use pitch PID instead of the trained model.")
     parser.add_argument("--kp", type=float, default=3.0, help="PID proportional gain per radian.")
+    parser.add_argument("--lean-boost", type=float, default=0.0, metavar="GAIN",
+                        help="Extra proportional gain for pitch error beyond 3 degrees (default: 0).")
     parser.add_argument("--ki", type=float, default=0.2, help="PID integral gain per radian-second.")
     parser.add_argument("--kd", type=float, default=0.35, help="PID derivative gain per radian/second.")
     parser.add_argument("--gyro-filter-ms", type=float, default=0.0, metavar="MS",
@@ -38,8 +40,11 @@ def main():
     if not 0 < args.tilt_limit <= 60:
         parser.error("--tilt-limit must be greater than 0 and at most 60 degrees")
 
-    if any(not isfinite(gain) or gain < 0 for gain in (args.kp, args.ki, args.kd, args.speed_gain)):
+    if any(not isfinite(gain) or gain < 0
+           for gain in (args.kp, args.ki, args.kd, args.speed_gain, args.lean_boost)):
         parser.error("PID gains must be finite and nonnegative")
+    if args.lean_boost and not args.pid:
+        parser.error("--lean-boost requires --pid")
     if args.speed_gain and not args.pid:
         parser.error("--speed-gain requires --pid")
     if not 0 <= args.gyro_filter_ms <= 100:
@@ -53,6 +58,7 @@ def main():
     ):
         parser.error("a nonzero minimum command requires powered PID and must be below --max-command")
     target_pitch = radians(args.target_pitch)
+    boost_threshold = radians(3)
     gyro_filter_time = args.gyro_filter_ms / 1000
     max_speed_tilt = radians(min(3.0, (args.tilt_limit - abs(args.target_pitch)) / 2))
 
@@ -120,7 +126,8 @@ def main():
                     derivative_rate = pitch_rate
                 else:
                     derivative_rate += dt / (gyro_filter_time + dt) * (pitch_rate - derivative_rate)
-                feedback = args.kp * pitch_error + args.kd * derivative_rate
+                extra_lean = copysign(max(0.0, abs(pitch_error) - boost_threshold), pitch_error)
+                feedback = args.kp * pitch_error + args.lean_boost * extra_lean + args.kd * derivative_rate
                 candidate = integral + args.ki * pitch_error * dt
                 # Allow the integral to unwind when the actuator is saturated.
                 if abs(feedback + candidate) <= 1 or pitch_error * (feedback + candidate) < 0:
